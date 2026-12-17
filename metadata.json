@@ -1,0 +1,6 @@
+{
+  "name": "Sehat Reminder",
+  "description": "An elderly-friendly bilingual Urdu and English medicine reminder, prescription scanner, lab report explainer, and family health companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

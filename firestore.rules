@@ -1,0 +1,145 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email in ['munni9t@gmail.com'];
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isValidCounts(c) {
+      return c is map
+        && c.keys().hasAll(['medicinesAdded', 'reportsAnalyzed', 'dosesTaken', 'dosesMissed', 'familyAlertsSent'])
+        && c.keys().hasOnly(['medicinesAdded', 'reportsAnalyzed', 'dosesTaken', 'dosesMissed', 'familyAlertsSent'])
+        && c.medicinesAdded is int && c.medicinesAdded >= 0 && c.medicinesAdded <= 1000000
+        && c.reportsAnalyzed is int && c.reportsAnalyzed >= 0 && c.reportsAnalyzed <= 1000000
+        && c.dosesTaken is int && c.dosesTaken >= 0 && c.dosesTaken <= 10000000
+        && c.dosesMissed is int && c.dosesMissed >= 0 && c.dosesMissed <= 10000000
+        && c.familyAlertsSent is int && c.familyAlertsSent >= 0 && c.familyAlertsSent <= 1000000;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'name', 'email', 'createdAt', 'lastLoginAt', 'lastActiveAt',
+          'loginCount', 'language', 'platform', 'installedPwa',
+          'appVersion', 'consentAt', 'blocked', 'counts'
+        ])
+        && data.keys().hasOnly([
+          'name', 'email', 'createdAt', 'lastLoginAt', 'lastActiveAt',
+          'loginCount', 'language', 'platform', 'installedPwa',
+          'appVersion', 'consentAt', 'blocked', 'counts'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp
+        && data.lastActiveAt is timestamp
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 10000000
+        && data.language in ['en', 'ur']
+        && data.platform in ['android', 'ios', 'desktop']
+        && data.installedPwa is bool
+        && data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32
+        && data.consentAt is timestamp
+        && data.blocked is bool
+        && isValidCounts(data.counts);
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['uid', 'date'])
+        && data.keys().hasOnly(['uid', 'date'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserAccount(incoming())
+        && incoming().blocked == false
+        && incoming().createdAt == request.time
+        && incoming().consentAt == request.time
+        && incoming().lastLoginAt == request.time
+        && incoming().lastActiveAt == request.time
+        && request.auth.token.email is string
+        && incoming().email.lower() == request.auth.token.email.lower();
+
+      allow update: if isValidId(uid)
+        && isValidUserAccount(incoming())
+        && (
+          (isAdmin()
+            && incoming().createdAt == existing().createdAt
+            && incoming().email == existing().email
+            && incoming().consentAt == existing().consentAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['blocked'])
+          )
+          ||
+          (isOwner(uid)
+            && existing().blocked == false
+            && incoming().blocked == existing().blocked
+            && incoming().createdAt == existing().createdAt
+            && incoming().consentAt == existing().consentAt
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'lastLoginAt', 'lastActiveAt', 'loginCount',
+              'language', 'platform', 'installedPwa', 'appVersion', 'counts'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    match /activity/{activityId} {
+      allow get: if isValidId(activityId) && (
+        isAdmin()
+        || (isVerified() && resource != null && existing().uid == request.auth.uid)
+        || (isVerified() && resource == null && activityId.matches('^\\d{4}-\\d{2}-\\d{2}_' + request.auth.uid + '$'))
+      );
+
+      allow list: if isAdmin() || (isVerified() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(activityId)
+        && isVerified()
+        && isValidActivity(incoming())
+        && incoming().uid == request.auth.uid
+        && activityId == incoming().date + '_' + request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isValidId(activityId) && (
+        isAdmin()
+        || (isVerified() && existing().uid == request.auth.uid)
+      );
+    }
+  }
+}
